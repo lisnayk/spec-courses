@@ -68,6 +68,29 @@ async function readDocument(cfg) {
   return { data: JSON.parse(json), sha: file.sha };
 }
 
+// Tokenless read of the public repo, so an expired token breaks saving but not viewing.
+// The raw CDN may lag a few minutes behind the last commit, so never base a write on it.
+async function readPublicCopy(cfg) {
+  const path = [cfg.branch, cfg.path].join('/').split('/').map(encodeURIComponent).join('/');
+  const res = await fetch(`https://raw.githubusercontent.com/${cfg.repo}/${path}`);
+  if (!res.ok) throw new GitHubError('public read', res.status);
+  return res.json();
+}
+
+async function readForView(cfg) {
+  try {
+    return (await readDocument(cfg)).data;
+  } catch (err) {
+    console.error('Reading through the GitHub API failed, using the public copy:', err);
+    try {
+      return await readPublicCopy(cfg);
+    } catch (fallbackErr) {
+      console.error(fallbackErr);
+      throw err; // the original error carries the useful hint
+    }
+  }
+}
+
 // Returns false when the file changed since it was read (sha mismatch).
 async function writeDocument(cfg, data, sha, message) {
   const res = await github(cfg, contentsUrl(cfg), {
@@ -101,8 +124,7 @@ export default async function handler(req, res) {
 
   try {
     if (req.method === 'GET') {
-      const { data } = await readDocument(cfg);
-      return send(res, 200, data);
+      return send(res, 200, await readForView(cfg));
     }
 
     if (req.method === 'POST') {
